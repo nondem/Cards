@@ -9,7 +9,7 @@ from collections import Counter
 pygame.init()
 
 # Screen dimensions
-SCREEN_WIDTH = 1280
+SCREEN_WIDTH = 1600
 SCREEN_HEIGHT = 720
 
 # Colors
@@ -69,14 +69,16 @@ class Card:
         return rank_map.get(self.rank, 0)
     
     def draw(self, surface, x, y, selected=False, facedown=False):
+        # Scale down image to 60x90
+        scaled_image = pygame.transform.scale(self.image, (60, 90))
         if facedown:
             # Draw card back (red rectangle)
-            rect = pygame.Rect(x, y, 80, 120)
+            rect = pygame.Rect(x, y, 60, 90)
             pygame.draw.rect(surface, RED, rect)
             pygame.draw.rect(surface, WHITE, rect, 2)
         else:
-            rect = self.image.get_rect(topleft=(x, y))
-            surface.blit(self.image, rect)
+            rect = scaled_image.get_rect(topleft=(x, y))
+            surface.blit(scaled_image, rect)
             
             # Draw selection indicator
             if selected:
@@ -169,6 +171,59 @@ def evaluate_hand(cards):
     else:
         return (0, sorted(ranks, reverse=True))
 
+def get_hand_name(rank):
+    """Convert hand rank number to readable name"""
+    names = {
+        0: "High Card",
+        1: "One Pair",
+        2: "Two Pair",
+        3: "Three of a Kind",
+        4: "Straight",
+        5: "Flush",
+        6: "Full House",
+        7: "Four of a Kind",
+        8: "Straight Flush"
+    }
+    return names.get(rank, "Unknown")
+
+def get_hand_details(cards):
+    """Get detailed analysis of a hand"""
+    if len(cards) != 5:
+        return "Invalid hand"
+    
+    ranks = [c.rank_value for c in cards]
+    suits = [c.suit for c in cards]
+    rank_counts = Counter(ranks)
+    
+    # Get rank names
+    rank_names = {2: '2', 3: '3', 4: '4', 5: '5', 6: '6', 7: '7', 8: '8',
+                  9: '9', 10: '10', 11: 'J', 12: 'Q', 13: 'K', 14: 'A'}
+    
+    details = []
+    details.append("Cards: " + ", ".join([f"{rank_names[c.rank_value]}{c.suit}" for c in cards]))
+    
+    # Find pairs, trips, quads
+    for rank_val, count in rank_counts.most_common():
+        if count == 4:
+            details.append(f"Four {rank_names[rank_val]}s!")
+        elif count == 3:
+            details.append(f"Three {rank_names[rank_val]}s")
+        elif count == 2:
+            details.append(f"Pair of {rank_names[rank_val]}s")
+    
+    # Check flush
+    if len(set(suits)) == 1:
+        details.append(f"All {suits[0]} (Flush!)")
+    
+    # Check straight
+    sorted_ranks = sorted(ranks)
+    is_straight = (sorted_ranks[-1] - sorted_ranks[0] == 4 and len(set(sorted_ranks)) == 5)
+    is_ace_low = sorted_ranks == [2, 3, 4, 5, 14]
+    if is_straight or is_ace_low:
+        details.append("Sequential ranks (Straight!)")
+    
+    return "\n".join(details)
+
 # Button class
 class Button:
     def __init__(self, x, y, width, height, text, color=GRAY):
@@ -196,7 +251,7 @@ class Button:
 class PokerGame:
     def __init__(self):
         self.difficulty = Difficulty.EASY
-        self.phase = "DEAL"  # DEAL, DRAWING, SHOWDOWN
+        self.phase = "BETTING"  # BETTING, DRAWING, SHOWDOWN
         self.deck = Deck()
         self.player_hand = []
         self.cpu_hand = []
@@ -204,26 +259,87 @@ class PokerGame:
         self.result_message = ""
         self.message_timer = 0
         
+        # Chip system
+        self.player_chips = 10
+        self.cpu_chips = 10
+        self.current_bet = 0
+        self.player_bet = 0
+        self.cpu_bet = 0
+        
+        # Analysis info for display
+        self.player_hand_rank = (0, [])
+        self.cpu_hand_rank = (0, [])
+        self.player_details = ""
+        self.cpu_details = ""
+        self.comparison_text = ""
+        
         # UI Buttons
         self.deal_button = Button(100, 650, 100, 50, "DEAL", BLUE)
         self.draw_button = Button(220, 650, 100, 50, "DRAW", BLUE)
-        self.easy_button = Button(1000, 50, 120, 40, "EASY", GRAY)
-        self.hard_button = Button(1130, 50, 120, 40, "HARD", GRAY)
+        self.bet_1_button = Button(350, 650, 50, 50, "BET 1", GRAY)
+        self.bet_5_button = Button(410, 650, 50, 50, "BET 5", GRAY)
+        self.check_button = Button(470, 650, 70, 50, "CHECK", GRAY)
+        self.easy_button = Button(1300, 50, 120, 40, "EASY", GRAY)
+        self.hard_button = Button(1430, 50, 120, 40, "HARD", GRAY)
         
         self.deal_new_game()
     
     def deal_new_game(self):
+        # Reset bets and check if game can continue
+        if self.player_chips <= 0 or self.cpu_chips <= 0:
+            self.player_chips = 10
+            self.cpu_chips = 10
+        
         self.deck = Deck()
         self.deck.shuffle()
         self.player_hand = self.deck.deal(5)
         self.cpu_hand = self.deck.deal(5)
         self.player_selected = set()
-        self.phase = "DRAWING"
+        self.current_bet = 0
+        self.player_bet = 0
+        self.cpu_bet = 0
+        self.phase = "BETTING"
         self.result_message = ""
         self.message_timer = 0
     
     def toggle_difficulty(self, new_difficulty):
         self.difficulty = new_difficulty
+    
+    def player_bet_chips(self, amount):
+        if self.phase != "BETTING":
+            return
+        if amount <= self.player_chips:
+            self.player_bet = amount
+            self.player_chips -= amount
+            self.current_bet = amount
+            # CPU automatically bets
+            self.cpu_auto_bet()
+    
+    def player_check(self):
+        if self.phase != "BETTING":
+            return
+        # CPU matches player's bet
+        if self.current_bet > self.cpu_chips:
+            self.cpu_bet = self.cpu_chips
+            self.cpu_chips = 0
+        else:
+            self.cpu_bet = self.current_bet
+            self.cpu_chips -= self.current_bet
+        
+        # Move to drawing phase
+        self.phase = "DRAWING"
+    
+    def cpu_auto_bet(self):
+        # CPU matches player's bet
+        if self.current_bet > self.cpu_chips:
+            self.cpu_bet = self.cpu_chips
+            self.cpu_chips = 0
+        else:
+            self.cpu_bet = self.current_bet
+            self.cpu_chips -= self.current_bet
+        
+        # Move to drawing phase
+        self.phase = "DRAWING"
     
     def player_select_card(self, card_index):
         if card_index in self.player_selected:
@@ -283,61 +399,209 @@ class PokerGame:
     def showdown(self):
         self.phase = "SHOWDOWN"
         
-        player_rank = evaluate_hand(self.player_hand)
-        cpu_rank = evaluate_hand(self.cpu_hand)
+        self.player_hand_rank = evaluate_hand(self.player_hand)
+        self.cpu_hand_rank = evaluate_hand(self.cpu_hand)
         
-        if player_rank > cpu_rank:
-            self.result_message = "YOU WIN!"
-        elif cpu_rank > player_rank:
-            self.result_message = "YOU LOSE!"
+        # Get detailed analysis
+        self.player_details = get_hand_details(self.player_hand)
+        self.cpu_details = get_hand_details(self.cpu_hand)
+        
+        pot = self.player_bet + self.cpu_bet
+        
+        # Build comparison text
+        player_name = get_hand_name(self.player_hand_rank[0])
+        cpu_name = get_hand_name(self.cpu_hand_rank[0])
+        
+        self.comparison_text = f"Your Hand: {player_name} (Rank {self.player_hand_rank[0]})\n"
+        self.comparison_text += f"CPU Hand: {cpu_name} (Rank {self.cpu_hand_rank[0]})\n\n"
+        
+        if self.player_hand_rank > self.cpu_hand_rank:
+            self.result_message = f"YOU WIN! +{pot} chips"
+            self.player_chips += pot
+            self.comparison_text += f"Winner: YOU ({player_name} beats {cpu_name})"
+        elif self.cpu_hand_rank > self.player_hand_rank:
+            self.result_message = f"YOU LOSE! -{self.player_bet} chips"
+            self.cpu_chips += pot
+            self.comparison_text += f"Winner: CPU ({cpu_name} beats {player_name})"
         else:
-            self.result_message = "TIE!"
+            self.result_message = "TIE! Push"
+            self.player_chips += self.player_bet
+            self.cpu_chips += self.cpu_bet
+            self.comparison_text += "Result: TIE (same hand rank)"
         
         self.message_timer = 300  # Display for 5 seconds at 60 FPS
     
     def draw(self):
         screen.fill(GREEN)
         
+        # Draw chip counts
+        chip_text = font_small.render(f"Your Chips: {self.player_chips}  |  CPU Chips: {self.cpu_chips}", True, WHITE)
+        screen.blit(chip_text, (350, 10))
+        
         # Draw difficulty buttons
         self.easy_button.draw(screen)
         self.hard_button.draw(screen)
         
         difficulty_text = font_small.render(f"Difficulty: {self.difficulty.name}", True, WHITE)
-        screen.blit(difficulty_text, (900, 10))
+        screen.blit(difficulty_text, (1200, 10))
         
         # Draw CPU hand (face down)
-        cpu_label = font_medium.render("CPU HAND", True, WHITE)
+        cpu_label = font_small.render("CPU HAND", True, WHITE)
         screen.blit(cpu_label, (50, 20))
         for i, card in enumerate(self.cpu_hand):
-            x = 50 + i * 100
-            y = 60
+            x = 50 + i * 70
+            y = 50
             is_revealed = self.phase == "SHOWDOWN"
             card.draw(screen, x, y, facedown=not is_revealed)
         
+        # Draw pot and current bet
+        pot_text = font_small.render(f"Pot: {self.player_bet + self.cpu_bet}  |  Current Bet: {self.current_bet}", True, YELLOW)
+        screen.blit(pot_text, (350, 180))
+        
         # Draw player hand
-        player_label = font_medium.render("YOUR HAND", True, WHITE)
-        screen.blit(player_label, (50, 400))
+        player_label = font_small.render("YOUR HAND", True, WHITE)
+        screen.blit(player_label, (50, 280))
         for i, card in enumerate(self.player_hand):
-            x = 50 + i * 100
-            y = 440
+            x = 50 + i * 70
+            y = 310
             selected = i in self.player_selected
             card.draw(screen, x, y, selected=selected, facedown=False)
         
-        # Draw buttons
+        # Draw buttons based on phase
         self.deal_button.draw(screen)
-        self.draw_button.draw(screen)
         
-        # Draw phase info
-        if self.phase == "DRAWING":
+        if self.phase == "BETTING":
+            self.bet_1_button.draw(screen)
+            self.bet_5_button.draw(screen)
+            self.check_button.draw(screen)
+            info_text = font_small.render("Place your bet or CHECK", True, WHITE)
+            screen.blit(info_text, (560, 655))
+        elif self.phase == "DRAWING":
+            self.draw_button.draw(screen)
             info_text = font_small.render("Click cards to select, then DRAW to exchange", True, WHITE)
-            screen.blit(info_text, (350, 660))
-        elif self.phase == "SHOWDOWN" and self.result_message:
+            screen.blit(info_text, (350, 655))
+        
+        # Draw phase info and results
+        if self.phase == "SHOWDOWN" and self.result_message:
             result_color = (0, 255, 0) if "WIN" in self.result_message else (255, 0, 0) if "LOSE" in self.result_message else YELLOW
             result_text = font_large.render(self.result_message, True, result_color)
-            result_rect = result_text.get_rect(center=(640, 350))
+            result_rect = result_text.get_rect(center=(300, 500))
             screen.blit(result_text, result_rect)
         
+        # Draw analysis panel on the right side
+        self._draw_analysis_panel()
+        
         pygame.display.flip()
+    
+    def _draw_analysis_panel(self):
+        """Draw the hand analysis panel on the right side"""
+        panel_x = 900
+        panel_y = 50
+        panel_width = 680
+        panel_height = 650
+        
+        # Draw panel background
+        panel_rect = pygame.Rect(panel_x, panel_y, panel_width, panel_height)
+        pygame.draw.rect(screen, (20, 20, 20), panel_rect)
+        pygame.draw.rect(screen, WHITE, panel_rect, 2)
+        
+        # Title
+        title = font_medium.render("Hand Analysis", True, YELLOW)
+        screen.blit(title, (panel_x + 20, panel_y + 10))
+        
+        y_offset = panel_y + 50
+        
+        # Player analysis
+        if self.player_hand:
+            player_title = font_small.render("YOUR HAND:", True, (0, 255, 0))
+            screen.blit(player_title, (panel_x + 20, y_offset))
+            y_offset += 30
+            
+            if self.phase == "SHOWDOWN":
+                # Show full analysis in showdown
+                player_rank_name = get_hand_name(self.player_hand_rank[0])
+                rank_text = font_small.render(f"Result: {player_rank_name}", True, WHITE)
+                screen.blit(rank_text, (panel_x + 20, y_offset))
+                y_offset += 30
+                
+                # Show details
+                for line in self.player_details.split('\n'):
+                    detail_text = font_small.render(line, True, LIGHT_GRAY)
+                    screen.blit(detail_text, (panel_x + 30, y_offset))
+                    y_offset += 25
+            else:
+                # During play, show current analysis
+                current_rank = evaluate_hand(self.player_hand)
+                rank_name = get_hand_name(current_rank[0])
+                rank_text = font_small.render(f"Current: {rank_name}", True, WHITE)
+                screen.blit(rank_text, (panel_x + 20, y_offset))
+                y_offset += 30
+                
+                details = get_hand_details(self.player_hand)
+                for line in details.split('\n'):
+                    detail_text = font_small.render(line, True, LIGHT_GRAY)
+                    screen.blit(detail_text, (panel_x + 30, y_offset))
+                    y_offset += 25
+        
+        y_offset += 20
+        
+        # CPU analysis (only show in showdown)
+        if self.cpu_hand and self.phase == "SHOWDOWN":
+            cpu_title = font_small.render("CPU HAND:", True, (255, 100, 100))
+            screen.blit(cpu_title, (panel_x + 20, y_offset))
+            y_offset += 30
+            
+            cpu_rank_name = get_hand_name(self.cpu_hand_rank[0])
+            rank_text = font_small.render(f"Result: {cpu_rank_name}", True, WHITE)
+            screen.blit(rank_text, (panel_x + 20, y_offset))
+            y_offset += 30
+            
+            # Show details
+            for line in self.cpu_details.split('\n'):
+                detail_text = font_small.render(line, True, LIGHT_GRAY)
+                screen.blit(detail_text, (panel_x + 30, y_offset))
+                y_offset += 25
+            
+            y_offset += 20
+            
+            # Comparison
+            if self.comparison_text:
+                comp_title = font_small.render("COMPARISON:", True, YELLOW)
+                screen.blit(comp_title, (panel_x + 20, y_offset))
+                y_offset += 30
+                
+                for line in self.comparison_text.split('\n'):
+                    comp_text = font_small.render(line, True, WHITE)
+                    screen.blit(comp_text, (panel_x + 30, y_offset))
+                    y_offset += 25
+        elif self.phase != "SHOWDOWN":
+            # Show what phase we're in
+            phase_text = font_small.render("CPU cards hidden until showdown", True, GRAY)
+            screen.blit(phase_text, (panel_x + 20, y_offset))
+            y_offset += 30
+            
+            # Show hand ranking reference
+            y_offset += 20
+            ref_title = font_small.render("HAND RANKINGS (Highest to Lowest):", True, YELLOW)
+            screen.blit(ref_title, (panel_x + 20, y_offset))
+            y_offset += 30
+            
+            rankings = [
+                "8. Straight Flush",
+                "7. Four of a Kind",
+                "6. Full House",
+                "5. Flush",
+                "4. Straight",
+                "3. Three of a Kind",
+                "2. Two Pair",
+                "1. One Pair",
+                "0. High Card"
+            ]
+            
+            for rank in rankings:
+                rank_text = font_small.render(rank, True, LIGHT_GRAY)
+                screen.blit(rank_text, (panel_x + 30, y_offset))
+                y_offset += 25
     
     def update(self):
         if self.message_timer > 0:
@@ -363,14 +627,23 @@ while running:
             # Check game buttons
             elif game.deal_button.is_clicked(mouse_pos):
                 game.deal_new_game()
+            # Betting phase buttons
+            elif game.phase == "BETTING":
+                if game.bet_1_button.is_clicked(mouse_pos):
+                    game.player_bet_chips(1)
+                elif game.bet_5_button.is_clicked(mouse_pos):
+                    game.player_bet_chips(5)
+                elif game.check_button.is_clicked(mouse_pos):
+                    game.player_check()
+            # Drawing phase
             elif game.draw_button.is_clicked(mouse_pos) and game.phase == "DRAWING":
                 game.player_draw()
-            # Check card clicks
+            # Card clicks during drawing
             elif game.phase == "DRAWING":
                 for i in range(5):
-                    card_x = 50 + i * 100
-                    card_y = 440
-                    card_rect = pygame.Rect(card_x, card_y, 80, 120)
+                    card_x = 50 + i * 70
+                    card_y = 310
+                    card_rect = pygame.Rect(card_x, card_y, 60, 90)
                     if card_rect.collidepoint(mouse_pos):
                         game.player_select_card(i)
     
